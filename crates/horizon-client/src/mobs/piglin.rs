@@ -300,7 +300,7 @@ fn visible(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
             let visibility = if current {
                 1.0
             } else {
-                w.player_visibility(p, m.id, p.visibility_percent(m.species()))
+                w.player_visibility(p, m.id, p.visibility_percent(&m.kind.id))
             };
             let r = (range * visibility).max(2.0);
             m.distance_sqr(p.position) <= r * r && m.sees(w, who)
@@ -1120,7 +1120,7 @@ fn recipient_attackable(recipient: &Seen, w: &MobWorld, by: Who) -> bool {
                 range.max(2.0).powi(2)
             } else {
                 let visibility =
-                    w.player_visibility(p, recipient.id, p.visibility_percent(recipient.species));
+                    w.player_visibility(p, recipient.id, p.visibility_percent(&recipient.kind.id));
                 (range * visibility).max(2.0).powi(2)
             };
             p.alive
@@ -1135,7 +1135,7 @@ fn recipient_attackable(recipient: &Seen, w: &MobWorld, by: Who) -> bool {
             let reach = if current {
                 range.max(2.0).powi(2)
             } else {
-                w.seen_reach_sqr(id, recipient.id, recipient.species, range)
+                w.seen_reach_sqr(id, recipient.id, &recipient.kind.id, range)
             };
             t.alive && !t.playing_dead && recipient.position.distance_squared(t.position) <= reach
         }
@@ -1752,7 +1752,7 @@ fn player_attackable_ignoring_los(m: &Mob, w: &MobWorld) -> bool {
     let visibility = if m.ai.target == Some(Who::Player) {
         1.0
     } else {
-        w.player_visibility(p, m.id, p.visibility_percent(m.species()))
+        w.player_visibility(p, m.id, p.visibility_percent(&m.kind.id))
     };
     let range = (m.attrs.follow_range * visibility).max(2.0);
     m.distance_sqr(p.position) <= range * range
