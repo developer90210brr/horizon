@@ -8,6 +8,9 @@ function with no `[[native.loop]]` row, so the copy is the game's own loop with 
 `loop_second` is built beside `loop`, in the workflow's main set: a second mod's ticking block entities in the same world, and a slot of
 its own that counts only those.
 
+`bare_macro` is built beside `support` (`FNR_MODS="support bare_macro"`): a RETURN mixin on a function that calls a
+bare `matches!`, which horizon-mixins refuses if the other mod's `[[native.bridge]]` puts a glob import into its module.
+
 `api_only` has hooks and no `[native]` table row. Alone (`FNR_ROUTE=prebuilt-api`) it
 takes the API route: the package's prebuilt API executable with the launcher's `horizon_native_mods` library. In the
 main set, beside mods with `[[native.mixin]]` rows (`FNR_ROUTE=prebuilt`), the whole set takes the engine route.

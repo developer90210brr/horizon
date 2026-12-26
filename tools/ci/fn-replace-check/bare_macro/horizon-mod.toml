@@ -1,0 +1,22 @@
+id = "fnr_bare_macro"
+name = "Function replacement check: bare macro"
+version = "0.1.0"
+description = "fn-replace: a RETURN in a function that calls a bare matches!, beside another mod's bridge"
+authors = []
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+
+[native]
+game = "GAME"
+horizon = "HEAD"
+mixins = "MIXINS"
+
+# horizon-mixins resolves the macros of the function for a RETURN, and refuses a bare `matches!` that
+# a glob import in the module may shadow.
+[[native.mixin]]
+id = "returned"
+target = "horizon_client::game::server_lifecycle::Game<'_>::failed_stop_saves_among"
+kind = "RETURN"
+helper = "src/mixins/returned.rs"
+bindings = [{ name = "value", ty = "usize", value = "$value" }]

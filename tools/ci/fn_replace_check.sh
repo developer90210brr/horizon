@@ -276,6 +276,9 @@ fill 0 100 0 9 100 9 minecraft:hopper[facing=east]{Items:[{Slot:0b,id:"minecraft
   if [[ " ${FNR_MODS:-alpha beta} " == *" api_only "* ]]; then
     grep -F 'fnr: api_only server_started, sin 0.479' "$scratch/server.log"
   fi
+  if [[ " ${FNR_MODS:-alpha beta} " == *" bare_macro "* ]]; then
+    grep -F 'fnr: bare_macro RETURN failed_stop_saves_among' "$scratch/server.log"
+  fi
   if [[ " ${FNR_MODS:-alpha beta} " == *" fdshape "* ]]; then
     grep -F 'fnr: native_server_started dedicated=true' "$scratch/server.log"
   fi
