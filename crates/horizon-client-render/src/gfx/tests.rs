@@ -1042,16 +1042,17 @@ fn packed_corner_shift_div_255_and_axis_unpack_are_bit_exact() {
 }
 /// A wall of merged quads and single faces has no gap: the single faces' corners along a merged
 /// quad's edge are rounded to the raster grid off that edge, and pixels between the two showed
-/// what is behind the wall (#29281).
+/// what is behind the wall (#29281). Nor does a merged quad show over the faces beside it: not
+/// through a spyglass, nor in a view whose eye is far from the camera positions are around.
 #[test]
 fn merged_quads_leave_no_gaps_beside_smaller_faces() {
     use crate::gfx::test_gpu;
     use crate::mesher::{OPAQUE_LAYER, TerrainVertex, packed};
+    use glam::Vec3;
 
     const SIZE: u32 = 1024;
-    // A section's whole wall at z = 0: two merged quads across it, a row of single faces between.
-    let mut records = Vec::new();
-    let mut face = |x: u8, y: u8, w: u8, h: u8| {
+    // A section's whole wall at z = 0: single faces, then a merged quad over every third row.
+    let face = |x: u8, y: u8, w: u8, h: u8| {
         let corner = |cx: u8, cy: u8| TerrainVertex {
             pos: [f32::from(x + cx * w), f32::from(y + cy * h), 0.0],
             uv: [u16::from(cx) * 32768, u16::from(cy) * 32768],
@@ -1060,25 +1061,15 @@ fn merged_quads_leave_no_gaps_beside_smaller_faces() {
             color: u32::MAX,
         };
         let quad = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)];
-        records.push(packed::pack_quad_with_size(&quad, packed::WHITE, w, h).expect("packs"));
+        packed::pack_quad_with_size(&quad, packed::WHITE, w, h).expect("packs")
     };
-    for y in 0..16 {
-        if y % 3 == 0 {
-            face(0, y, 16, 1);
-        } else {
-            (0..16).for_each(|x| face(x, y, 1, 1));
-        }
-    }
-    // The section, turned and to one side, larger than the view.
-    let view = glam::Mat4::look_at_rh(
-        glam::Vec3::ZERO,
-        glam::Vec3::new(0.31, 0.17, -1.0),
-        glam::Vec3::new(0.05, 1.0, 0.0),
-    );
-    let matrix = crate::gfx::world_projection(70.0, 1.0, 256.0) * view;
-    let columns = matrix
-        .to_cols_array_2d()
-        .map(|c| format!("vec4<f32>({:?}, {:?}, {:?}, {:?})", c[0], c[1], c[2], c[3]));
+    let (merged_rows, single_rows): (Vec<u8>, Vec<u8>) = (0..16).partition(|y| y % 3 == 0);
+    let mut records: Vec<_> = single_rows
+        .iter()
+        .flat_map(|&y| (0..16).map(move |x| face(x, y, 1, 1)))
+        .collect();
+    let merged_from = records.len();
+    records.extend(merged_rows.iter().map(|&y| face(0, y, 16, 1)));
     let words: Vec<String> = records
         .iter()
         .flat_map(|r| r.map(|w| format!("{w}u")))
@@ -1086,23 +1077,27 @@ fn merged_quads_leave_no_gaps_beside_smaller_faces() {
     let source = super::terrain_shader()
         + &format!(
             "
-@vertex fn test_wall(@builtin(vertex_index) v: u32) -> @builtin(position) vec4<f32> {{
+struct TestOut {{
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(flat) shade: f32,
+}}
+// The section's origin is its instance's.
+@vertex fn test_wall(@builtin(vertex_index) v: u32, @location(0) origin: vec3<f32>) -> TestOut {{
     var words = array<u32, {count}>({words});
     let r = 6u * (v / 6u);
     let k = v % 6u;
     let corner = select(k - 2u, k, k < 3u) & 3u;
     let c = packed_corner(vec3(words[r], words[r + 1u], words[r + 2u]),
         vec3(words[r + 3u], words[r + 4u], words[r + 5u]), select(corner, 0u, k == 3u));
-    let origin = vec3(-6.0, -7.0, -4.5);
-    return mat4x4<f32>({matrix}) * vec4(corner_position(c, origin) + origin, 1.0);
+    return TestOut(globals.view_proj * vec4(corner_position(c, origin) + origin, 1.0),
+        select(0.5, 1.0, v / 6u >= {merged_from}u));
 }}
-@fragment fn test_white() -> @location(0) vec4<f32> {{
-    return vec4(1.0);
+@fragment fn test_shade(in: TestOut) -> @location(0) vec4<f32> {{
+    return vec4(in.shade);
 }}
 ",
             count = words.len(),
             words = words.join(", "),
-            matrix = columns.join(", "),
         );
     let _gpu = test_gpu::lock();
     let Some((_, device, queue)) = test_gpu::optional_device() else {
@@ -1120,14 +1115,18 @@ fn merged_quads_leave_no_gaps_beside_smaller_faces() {
             module: &module,
             entry_point: Some("test_wall"),
             compilation_options: Default::default(),
-            buffers: &[],
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: 12,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+            })],
         },
         primitive: Default::default(),
         depth_stencil: None,
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module: &module,
-            entry_point: Some("test_white"),
+            entry_point: Some("test_shade"),
             compilation_options: Default::default(),
             targets: &[Some(format.into())],
         }),
@@ -1150,57 +1149,132 @@ fn merged_quads_leave_no_gaps_beside_smaller_faces() {
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    let read = device.create_buffer(&wgpu::BufferDescriptor {
+    let buffer = |size: u64, usage| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Merged quads test"),
+            size,
+            usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    };
+    let globals_buffer = buffer(
+        std::mem::size_of::<super::Globals>() as u64,
+        wgpu::BufferUsages::UNIFORM,
+    );
+    let origin_buffer = buffer(12, wgpu::BufferUsages::VERTEX);
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Merged quads test"),
-        size: u64::from(SIZE * SIZE),
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: globals_buffer.as_entire_binding(),
+        }],
     });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    {
-        let view = target.create_view(&Default::default());
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
+
+    // Each view larger than the wall in it: its field of view, eye, and the section's origin and
+    // the way it looks from that eye.
+    let near = (Vec3::new(-6.0, -7.0, -4.5), Vec3::new(0.31, 0.17, -1.0));
+    let far = (Vec3::new(-8.0, -8.0, -100.0), Vec3::new(0.008, 0.005, -1.0));
+    for (name, fov, eye, (origin, look)) in [
+        ("near", 70.0, Vec3::ZERO, near),
+        ("through a spyglass", 6.0, Vec3::ZERO, far),
+        ("another eye's", 70.0, Vec3::new(256.0, 32.0, -128.0), near),
+    ] {
+        let view = glam::Mat4::look_at_rh(eye, eye + look, Vec3::new(0.05, 1.0, 0.0));
+        let matrix = crate::gfx::world_projection(fov, 1.0, 256.0) * view;
+        let origin = origin + eye;
+        let mut globals: super::Globals = bytemuck::Zeroable::zeroed();
+        globals.view_proj = matrix.to_cols_array_2d();
+        let spread = super::merged_spread((fov.to_radians() / 2.0).tan(), SIZE);
+        globals.view_origin = eye.extend(spread).to_array();
+        queue.write_buffer(&globals_buffer, 0, bytemuck::bytes_of(&globals));
+        queue.write_buffer(&origin_buffer, 0, bytemuck::bytes_of(&origin.to_array()));
+        let read = buffer(u64::from(SIZE * SIZE), wgpu::BufferUsages::MAP_READ);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let view = target.create_view(&Default::default());
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_vertex_buffer(0, origin_buffer.slice(..));
+            pass.draw(0..records.len() as u32 * 6, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &read,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(SIZE),
+                    rows_per_image: None,
                 },
-            })],
-            ..Default::default()
-        });
-        pass.set_pipeline(&pipeline);
-        pass.draw(0..records.len() as u32 * 6, 0..1);
-    }
-    encoder.copy_texture_to_buffer(
-        target.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &read,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(SIZE),
-                rows_per_image: None,
             },
-        },
-        extent,
-    );
-    queue.submit([encoder.finish()]);
-    read.slice(..)
-        .map_async(wgpu::MapMode::Read, |r| r.unwrap());
-    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    let pixels = read.slice(..).get_mapped_range().unwrap().to_vec();
-    let gaps: Vec<_> = (0..SIZE * SIZE)
-        .filter(|&i| pixels[i as usize] == 0)
-        .map(|i| (i % SIZE, i / SIZE))
-        .collect();
-    assert!(
-        gaps.is_empty(),
-        "{} gaps, first at {:?}",
-        gaps.len(),
-        gaps[0]
-    );
+            extent,
+        );
+        queue.submit([encoder.finish()]);
+        read.slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let pixels = read.slice(..).get_mapped_range().unwrap().to_vec();
+
+        // Where a pixel's centre is on the wall, and a place of the wall on the screen.
+        let to_clip = matrix.as_dmat4() * glam::DMat4::from_translation(origin.as_dvec3());
+        let from_clip = to_clip.inverse();
+        let half = f64::from(SIZE) / 2.0;
+        let on_wall = |p: glam::DVec2| {
+            let ndc = glam::DVec2::new(p.x / half - 1.0, 1.0 - p.y / half);
+            let a = from_clip.project_point3(ndc.extend(0.5));
+            let b = from_clip.project_point3(ndc.extend(0.01));
+            a + (b - a) * (a.z / (a.z - b.z))
+        };
+        let on_screen = |p: glam::DVec3| {
+            let ndc = to_clip.project_point3(p);
+            glam::DVec2::new((ndc.x + 1.0) * half, (1.0 - ndc.y) * half)
+        };
+        let (mut gaps, mut merged, mut furthest) = (Vec::new(), 0, 0.0f64);
+        for (i, &shade) in (0..).zip(&pixels) {
+            let pixel = glam::DVec2::new(f64::from(i % SIZE) + 0.5, f64::from(i / SIZE) + 0.5);
+            if shade == 0 {
+                gaps.push(pixel);
+            }
+            if shade != 255 {
+                continue;
+            }
+            merged += 1;
+            let at = on_wall(pixel);
+            let edge = match at.y.floor().rem_euclid(3.0) as u32 {
+                0 => continue,
+                1 => at.y.floor(),
+                _ => at.y.ceil(),
+            };
+            let beside = on_screen(glam::DVec3::new(at.x, edge, 0.0));
+            furthest = furthest.max(beside.distance(pixel));
+        }
+        assert!(
+            gaps.is_empty(),
+            "{name}: {} gaps, first at {:?}",
+            gaps.len(),
+            gaps[0]
+        );
+        assert!(merged > SIZE * SIZE / 5, "{name}: {merged} merged pixels");
+        // An eighth of a pixel in the middle of the view, and up to twice that and more at its
+        // corners, which are further away than they are deep and move along both axes.
+        assert!(
+            furthest < 0.5,
+            "{name}: a merged quad shows {furthest} pixels past its edge"
+        );
+    }
 }
 #[test]
 fn rgss_zero_sqrt_lod_and_squared_thresholds_match_vanilla() {

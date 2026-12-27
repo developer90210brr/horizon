@@ -205,7 +205,8 @@ pub struct MeshCullParams {
     /// `x`: resident_count, `y`: max_slices_cap, `z`: flags + page_bits + retest_phase,
     /// `w`: max_mesh_wg_dim.
     pub counts: [u32; 4],
-    /// `x`: max_mesh_wg_total, `y`: max_compute_wg_dim, `z`/`w`: reserved.
+    /// `x`: max_mesh_wg_total, `y`: max_compute_wg_dim, `z`: `f32::to_bits` of
+    /// `Globals::view_origin`'s w, `w`: reserved.
     pub limits: [u32; 4],
 }
 
@@ -467,14 +468,24 @@ pub fn meshlet_facing(desc: &MeshletDesc, rel_eye: [f32; 3], rel_low: f32) -> bo
 
 /// CPU reference matching `terrain_mesh_cull.wgsl::meshlet_in_frustum`.
 #[cfg(test)]
-pub fn meshlet_in_frustum(desc: &MeshletDesc, origin: [f32; 3], planes: &[[f32; 4]; 6]) -> bool {
+pub fn meshlet_in_frustum(
+    desc: &MeshletDesc,
+    origin: [f32; 3],
+    planes: &[[f32; 4]; 6],
+    merged_spread: f32,
+) -> bool {
     if desc.is_unbounded() {
         return true;
     }
     let min = desc.min_corner().map(f32::from);
     let max = desc.max_corner().map(f32::from);
-    let bmin = [origin[0] + min[0], origin[1] + min[1], origin[2] + min[2]];
-    let bmax = [origin[0] + max[0], origin[1] + max[1], origin[2] + max[2]];
+    let origin = glam::Vec3::from(origin);
+    let (bmin, bmax) = (
+        origin + glam::Vec3::from(min),
+        origin + glam::Vec3::from(max),
+    );
+    let reach = bmin.abs().max(bmax.abs()).length() * merged_spread;
+    let (bmin, bmax) = (bmin - reach, bmax + reach);
     for &[nx, ny, nz, w] in planes {
         let px = if nx >= 0.0 { bmax[0] } else { bmin[0] };
         let py = if ny >= 0.0 { bmax[1] } else { bmin[1] };
@@ -1299,6 +1310,7 @@ impl MeshSectionStore {
         view_proj: [[f32; 4]; 4],
         eye: [f32; 4],
         viewport: [f32; 2],
+        merged_spread: f32,
         no_eye: bool,
         occlude: bool,
         timing: Option<&mut crate::gfx::pack_timing::PassTiming>,
@@ -1406,7 +1418,12 @@ impl MeshSectionStore {
                     skip_facing | occl_flag | page_bits | (retest_phase << 16),
                     self.max_mesh_wg_dim,
                 ],
-                limits: [self.max_mesh_wg_total, self.max_compute_wg_dim, 0, 0],
+                limits: [
+                    self.max_mesh_wg_total,
+                    self.max_compute_wg_dim,
+                    merged_spread.to_bits(),
+                    0,
+                ],
             };
             uploads.buffer(
                 encoder,
@@ -2235,6 +2252,7 @@ impl MeshTerrain {
         view_proj: [[f32; 4]; 4],
         eye: [f32; 4],
         viewport: [f32; 2],
+        merged_spread: f32,
         no_eye: bool,
         occlude: bool,
         timing: Option<&mut crate::gfx::pack_timing::PassTiming>,
@@ -2249,6 +2267,7 @@ impl MeshTerrain {
             view_proj,
             eye,
             viewport,
+            merged_spread,
             no_eye,
             occlude,
             timing,
@@ -2925,13 +2944,105 @@ mod tests {
         assert!(meshlet_in_frustum(
             &meshlet(2, [8, 0, 0, 12, 4, 4]),
             [0.0; 3],
-            &planes
+            &planes,
+            0.0
         ));
         assert!(!meshlet_in_frustum(
             &meshlet(2, [0, 0, 0, 4, 4, 4]),
             [0.0; 3],
-            &planes
+            &planes,
+            0.0
         ));
+        // A merged quad in it that stands 2 blocks out of it at 7 blocks' distance.
+        assert!(meshlet_in_frustum(
+            &meshlet(2, [0, 0, 0, 4, 4, 4]),
+            [0.0; 3],
+            &planes,
+            0.3
+        ));
+    }
+
+    /// A merged quad is drawn past its edges, and so into the view from just outside it: the
+    /// culling keeps the meshlet by what is drawn, not by its box.
+    #[test]
+    fn a_meshlet_whose_merged_quad_reaches_into_the_view_is_drawn() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some(adapter) = mesh_shader_adapter() else {
+            return;
+        };
+        let Some((device, queue)) = open_mesh_device(&adapter, "Merged quad culling test") else {
+            return;
+        };
+        let camera = downward_camera(&device, &queue, "Merged quad culling globals");
+        let buffer = |words: &[u32]| {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Merged quad culling test"),
+                size: std::mem::size_of_val(words) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buffer, 0, bytemuck::cast_slice(words));
+            buffer
+        };
+        // The 90 degree view ends at x = 8 on the quad's height, y = -8; the box starts at 9.
+        let origins = [[0.0; 4], [8.0f32, -10.0, -4.0, 1.0 / UV_STEPS]];
+        let (blocks, origins, arena) = (
+            buffer(&[1; 16]),
+            buffer(bytemuck::cast_slice(&origins)),
+            buffer(&[0; 6 * 64]),
+        );
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Merged quad culling test"),
+            layout: &group1_layout(&device),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: blocks.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: origins.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: crate::gfx::flat::ARENA_BINDING,
+                    resource: arena.as_entire_binding(),
+                },
+            ],
+        });
+        let meshlet = MeshletDesc::new(0, 1, 2, 0, 0, [1, 2, 0, 3, 2, 2]);
+        let mut uploads = crate::gfx::upload::Uploads::new(&device);
+        // Its near corners are 12.7 blocks away: a tenth of that is past the view's edge.
+        for (merged_spread, slices) in [(0.0, 0), (0.1, 1)] {
+            let mut store =
+                new_store(&device, None, MeshShaderConfig::default()).expect("mesh store");
+            store.insert_section(0, PACKED_BASE, &[meshlet]);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let calls = store.prepare_gpu_cull_pages(
+                &device,
+                &mut uploads,
+                &mut encoder,
+                |p| (p == 0).then_some(&group),
+                glam::DVec3::ZERO,
+                camera.planes,
+                camera.view_proj,
+                [0.0; 4],
+                [64.0, 64.0],
+                merged_spread,
+                false,
+                false,
+                None,
+            );
+            assert_eq!(calls, Some(2));
+            uploads.finish(&encoder);
+            queue.submit([encoder.finish()]);
+            let state = read_buffer_u32(
+                &device,
+                &queue,
+                &store.gpu_pages[&0].state,
+                INDIRECT_STATE_WORDS,
+            );
+            assert_eq!(state[3], slices, "a spread of {merged_spread}");
+        }
     }
 
     #[test]
@@ -2991,6 +3102,7 @@ mod tests {
         globals: wgpu::Buffer,
         planes: [[f32; 4]; 6],
         view_proj: [[f32; 4]; 4],
+        merged_spread: f32,
     }
 
     fn downward_camera(device: &wgpu::Device, queue: &wgpu::Queue, label: &str) -> TestCamera {
@@ -3006,6 +3118,9 @@ mod tests {
         globals.fog = [1000.0, 2000.0, 1000.0, 2000.0];
         globals.filtering = [0.0, 16.0, 0.0, 0.0];
         globals.world_view = [1.0, 0.0, 0.0, 0.0];
+        // A 64 pixel view's, so merged quads visibly stand out.
+        let merged_spread = crate::gfx::merged_spread(1.0, 64);
+        globals.view_origin[3] = merged_spread;
         let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size: std::mem::size_of::<crate::gfx::Globals>() as u64,
@@ -3017,6 +3132,7 @@ mod tests {
             globals: globals_buf,
             planes,
             view_proj: globals.view_proj,
+            merged_spread,
         }
     }
 
@@ -3324,6 +3440,7 @@ mod tests {
                 camera.view_proj,
                 [0.0; 4],
                 [64.0, 64.0],
+                camera.merged_spread,
                 false,
                 true,
                 None,
@@ -3428,6 +3545,7 @@ mod tests {
             camera.view_proj,
             [0.0; 4],
             [64.0, 64.0],
+            camera.merged_spread,
             false,
             false,
             None,
@@ -4286,6 +4404,7 @@ mod tests {
                     camera.view_proj,
                     [0.0; 4],
                     [W as f32, H as f32],
+                    camera.merged_spread,
                     false,
                     false,
                     None,
@@ -5053,6 +5172,7 @@ mod tests {
                 camera.view_proj,
                 [0.0; 4],
                 [64.0, 64.0],
+                camera.merged_spread,
                 false,
                 false,
                 None,
@@ -5802,6 +5922,7 @@ mod tests {
                     camera.view_proj,
                     [0.0, 0.0, 0.0, 0.0],
                     [W as f32, H as f32],
+                    camera.merged_spread,
                     false,
                     false,
                     None,

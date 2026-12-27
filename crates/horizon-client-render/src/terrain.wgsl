@@ -41,7 +41,8 @@ struct Globals {
     hdr_light: vec4<f32>,
     // What `hdr_written` reads (hdr_light.wgsl): the display's headroom, the look and debug.
     hdr_settings: vec4<f32>,
-    // The eye fog is measured from, camera-relative: zero but in a mod's world view.
+    // The view's eye, camera-relative: zero but in a mod's world view. w: how far a merged quad's
+    // corners stand out of it (`merged_position`), in blocks per block of distance from that eye.
     view_origin: vec4<f32>,
     // A mod's world view's own, zero outside one (gfx/world_views.rs's `ViewCamera`): x -1 when
     // mirrored (its screen runs right to left), else 1; y the clip-space depth its clip plane's
@@ -506,9 +507,6 @@ struct ArenaCorner {
     greedy_uv: bool,
     outward: vec3<f32>,
 }
-// How far a merged quad's corners stand out of it, in blocks per block of distance from the
-// camera: an eighth of a pixel on a 720 line view at the default FOV.
-const MERGED_SPREAD: f32 = 1.0 / 4096.0;
 // The way out of a merged quad at the corner `du`, `dw` along its two axes, in its own plane.
 fn merged_outward(greedy: bool, axis: u32, du: u32, dw: u32) -> vec3<f32> {
     let on = select(0.0, 1.0, greedy);
@@ -524,9 +522,11 @@ fn merged_outward(greedy: bool, axis: u32, du: u32, dw: u32) -> vec3<f32> {
 }
 // `pos` in the section at `origin`, for a merged quad moved out along `outward`. The faces beside
 // a merged quad have corners along its edge where it has none, and the raster grid rounds those
-// off the edge: without the overlap, pixels on it are in neither and show what is behind.
+// off the edge: without the overlap, pixels on it are in neither and show what is behind. The
+// distance is from the view's own eye, so it is the same part of a pixel in every view.
 fn merged_position(pos: vec3<f32>, outward: vec3<f32>, origin: vec3<f32>) -> vec3<f32> {
-    return pos + outward * (length(pos + origin) * MERGED_SPREAD);
+    let eye = globals.view_origin;
+    return pos + outward * (length(pos + origin - eye.xyz) * eye.w);
 }
 fn corner_position(c: ArenaCorner, origin: vec3<f32>) -> vec3<f32> {
     return merged_position(bitcast<vec3<f32>>(c.p), c.outward, origin);
