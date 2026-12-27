@@ -4634,6 +4634,7 @@ mod target_priority_tests {
                 let mut w = w.clone();
                 w.others = &others;
                 let mut piglin = mob(1, Species::Piglin, Vec3::new(0.0, 64.0, 0.0));
+                Arc::make_mut(&mut piglin.kind).id = "minecraft:piglin".into();
                 piglin.attrs.follow_range = 16.0;
                 assert_eq!(visible(&mut piglin, &w, Who::Mob(2)), expected, "{name}");
                 assert_eq!(
@@ -4646,8 +4647,9 @@ mod target_priority_tests {
                     expected,
                     "{name} (ignoring line of sight)"
                 );
-                let recipient =
-                    mob(3, Species::Piglin, Vec3::new(0.0, 64.0, 0.0)).seen(None, &items);
+                let mut recipient = mob(3, Species::Piglin, Vec3::new(0.0, 64.0, 0.0));
+                recipient.kind = piglin.kind.clone();
+                let recipient = recipient.seen(None, &items);
                 assert_eq!(
                     recipient_attackable(&recipient, &w, Who::Mob(2)),
                     expected,

@@ -1770,7 +1770,7 @@ impl Game<'_> {
                         armor_cover(&self.armor),
                         &horizon_client::mobs::visibility::player_worn(
                             self.items(),
-                            self.held(),
+                            self.inventory.get(self.selected).and_then(Option::as_ref),
                             self.offhand.as_ref(),
                             &self.armor,
                             &self.equipment,

@@ -626,7 +626,7 @@ impl Game<'_> {
             armor_cover: self.armor.iter().filter(|a| a.is_some()).count() as f32 / 4.0,
             mob_visibility: horizon_client::mobs::visibility::player_worn(
                 self.items(),
-                self.held(),
+                self.inventory.get(self.selected).and_then(Option::as_ref),
                 self.offhand.as_ref(),
                 &self.armor,
                 &self.equipment,
