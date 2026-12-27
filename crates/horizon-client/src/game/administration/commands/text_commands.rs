@@ -673,6 +673,10 @@ impl Game<'_> {
                         return None;
                     }
                     let value = horizon_client::scoreboard::tag_to_json(line);
+                    // A selector that doesn't parse has nothing to resolve to.
+                    if invalid_selector(&value, &game.ui.registries).is_some() {
+                        return None;
+                    }
                     match game.resolve_display_json(value, None, 0) {
                         Ok((resolved, true)) => {
                             Some(horizon_client::scoreboard::component_tag(&resolved))
