@@ -4569,7 +4569,10 @@ mod target_priority_tests {
     #[ignore = "daily"]
     fn brain_sensors_scale_the_range_by_a_mobs_visibility() {
         use horizon_items::equipment::{CHEST, FEET, HEAD, LEGS};
-        let items = crate::items::Items::empty();
+        // The piglin head's `mob_visibility` is its item's default component.
+        let mut items = crate::items::Items::empty();
+        let ran = with_test_world(&[], |w, _| items = w.items.expect("the item table").clone());
+        assert!(ran, "vanilla data is missing");
         let seen_of = |species: Species, x: f64, invisible: bool, worn: &[&str]| {
             let mut target = mob(2, species, Vec3::new(x, 64.0, 0.0));
             target.invisible = invisible;
