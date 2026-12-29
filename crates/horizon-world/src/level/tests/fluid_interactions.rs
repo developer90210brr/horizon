@@ -131,3 +131,27 @@ fn a_downward_reaction_changes_the_block_below_before_the_fluid_replaces_it() {
     assert_eq!(w.name(BELOW), "lava[level=0]");
     assert_eq!(fizzes(&w), 0);
 }
+
+/// Over a cell it could fall into, flowing water has no other way on when its reaction fails.
+#[test]
+#[ignore = "daily"]
+fn a_failed_downward_reaction_over_air_still_lets_the_fluid_spread_aside() {
+    let f = declaring(&[rule("water", FluidContact::Down, block("air"), "clay")]);
+    let run = |y: i32, level: &str, refuse: bool| {
+        let mut w = World::new(&f);
+        w.level.refuse_fluid_blocks = refuse;
+        let at = BlockPos::new(0, y, 0);
+        w.put(BlockPos::new(-1, y, 0), w.id("water", &[]));
+        w.put(at, w.id("water", &[("level", level)]));
+        w.b().scheduled_fluid_tick(&mut w.level, &mut w.ticks, at);
+        let below = w.name(BlockPos::new(0, y - 1, 0));
+        (below, w.name(BlockPos::new(1, y, 0)))
+    };
+    let clay_only = ("clay[]".to_owned(), "air[]".to_owned());
+    assert_eq!(run(2, "1", false), clay_only);
+    let aside = |level: &str| ("air[]".to_owned(), format!("water[level={level}]"));
+    assert_eq!(run(2, "1", true), aside("2"));
+    // Nothing can be placed under the world.
+    let bottom = World::new(&f).level.min_y();
+    assert_eq!(run(bottom, "0", false).1, aside("1").1);
+}

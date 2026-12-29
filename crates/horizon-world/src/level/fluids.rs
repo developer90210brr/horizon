@@ -779,19 +779,16 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let below_state = self.state(below_pos);
         let below_fluid = self.b.fluid(below_state);
         if let Some(result) = self.down_interaction(fluid, state, below_state) {
-            if self.interact_below(pos, below_pos, below_state, result) {
-                if self.source_neighbour_count(kind, pos) >= 3 {
-                    self.spread_to_sides(kind, pos, fluid, state);
-                }
-                return;
+            // Lava over water spreads aside as well only among sources; a refused reaction leaves
+            // a block the fluid can't flow into.
+            if !self.interact_below(pos, below_pos, result)
+                || self.source_neighbour_count(kind, pos) >= 3
+            {
+                self.spread_to_sides(kind, pos, fluid, state);
             }
-        } else if self.can_maybe_pass_through(
-            kind,
-            state,
-            Direction::Down,
-            below_state,
-            below_fluid,
-        ) {
+            return;
+        }
+        if self.can_maybe_pass_through(kind, state, Direction::Down, below_state, below_fluid) {
             let new_below = self.new_liquid(kind, below_pos, below_state);
             if self.can_be_replaced_with(below_fluid, below_pos, new_below.kind(), Direction::Down)
                 && self.can_hold_specific_fluid(below_state, new_below.kind())
@@ -833,24 +830,16 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             .then_some(result)
     }
     /// Lava's downward reaction (`LavaFluid.spreadTo`) with a declared `result`. False where a
-    /// mod refused the spread or the block, or answered the block already there: the fluid then
-    /// spreads as over any block it can't flow into.
-    fn interact_below(
-        &mut self,
-        pos: BlockPos,
-        below: BlockPos,
-        old: BlockStateId,
-        result: BlockStateId,
-    ) -> bool {
+    /// mod refused the spread or the block, or nothing changed (the block already there, or a
+    /// cell outside the world).
+    fn interact_below(&mut self, pos: BlockPos, below: BlockPos, result: BlockStateId) -> bool {
         if !self.level.allow_spread(Spread::Fluid, pos, below) {
             return false;
         }
         let placed = self.level.fluid_place_block(below, pos, result);
-        if let Some(state) = placed {
-            self.set_block_and_update(below, state);
-        }
+        let changed = placed.is_some_and(|state| self.set_block_and_update(below, state));
         self.level_event(1501, below, 0);
-        placed.is_some_and(|state| state != old)
+        changed
     }
     /// `FlowingFluid.tick` for the fluid at `pos`. Returns `true` when the tick was
     /// suppressed by an off mod and should be deferred.

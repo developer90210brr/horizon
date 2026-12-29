@@ -53,11 +53,13 @@ impl FluidInteraction {
         if self.fluid.as_ref() == Some(&self.source) {
             return Err("a fluid does not react with itself".into());
         }
-        if self.block.as_ref() == Some(&self.result) {
-            return Err("result is the block it already is".into());
-        }
-        if self.contact == FluidContact::Down && self.flowing_result.is_some() {
-            return Err("flowing_result is for a side reaction".into());
+        if self.contact == FluidContact::Down {
+            if self.block.as_ref() == Some(&self.result) {
+                return Err("result is the block it already is".into());
+            }
+            if self.flowing_result.is_some() {
+                return Err("flowing_result is for a side reaction".into());
+            }
         }
         if self.reserved() {
             return Err(format!(
@@ -122,7 +124,9 @@ mod tests {
         let lava_oil = r#"{"source":"minecraft:lava","contact":"side","fluid":"ruby:oil","result":"minecraft:obsidian","flowing_result":"ruby:slag"}"#;
         let oil_ice = r#"{"source":"ruby:oil","contact":"down","block":"minecraft:blue_ice","result":"ruby:tar"}"#;
         let oil_lava = r#"{"source":"ruby:oil","contact":"side","fluid":"minecraft:lava","result":"ruby:tar"}"#;
-        let rules = read(&[lava_oil, oil_ice, oil_lava]).unwrap();
+        // Beside stone the fluid itself turns to stone; below, stone to stone is nothing.
+        let oil_stone = r#"{"source":"ruby:oil","contact":"side","block":"minecraft:stone","result":"minecraft:stone"}"#;
+        let rules = read(&[lava_oil, oil_ice, oil_lava, oil_stone]).unwrap();
         assert_eq!(
             rules[0],
             FluidInteraction {
