@@ -1,7 +1,7 @@
 //! The saved servers for a mod (`host.saved_servers()` and its add and remove): servers.dat read and changed as
 //! the Multiplayer screens do, and a list that is open shows the change. A file that can't be read in full is
 //! never written.
-use super::{Screen, ping_all, servers_file};
+use super::{Ping, Screen, ping_all, servers_file};
 use crate::clipboard::is_allowed_chat_character;
 use horizon_protocol::servers::{self, ServerEntry, ServerList};
 use std::path::Path;
@@ -56,7 +56,7 @@ pub fn add(
             return Err(Refusal::AlreadySaved);
         }
         list.add_shown(ServerEntry::new(name, address));
-        Ok(())
+        Ok(None)
     })
 }
 
@@ -70,7 +70,7 @@ pub fn remove(
     change(saves, open, |list| {
         let row = position(&list.shown, name, address).ok_or(Refusal::NotFound)?;
         list.shown.remove(row);
-        Ok(())
+        Ok(Some(row))
     })
 }
 
@@ -80,25 +80,26 @@ fn position(shown: &[ServerEntry], name: &str, address: &str) -> Option<usize> {
         .position(|entry| entry.name == name && entry.ip == address)
 }
 
+/// Saves what `apply` does to the list; it returns the row it removed, if any.
 fn change(
     saves: &Path,
     open: Option<&mut Screen>,
-    apply: impl FnOnce(&mut ServerList<'_>) -> Result<(), Refusal>,
+    apply: impl FnOnce(&mut ServerList<'_>) -> Result<Option<usize>, Refusal>,
 ) -> Result<(), Refusal> {
     if open.as_deref().is_some_and(Screen::holds_a_row) {
         return Err(Refusal::Busy);
     }
     let file = servers_file(saves);
-    let shown = {
+    let (shown, removed) = {
         let _guard = servers::lock();
         let mut list = ServerList::load_for_update(&file)?;
-        apply(&mut list)?;
+        let removed = apply(&mut list)?;
         let shown = list.shown.clone();
         list.save()?;
-        shown
+        (shown, removed)
     };
     if let Some(screen) = open {
-        screen.show_saved(shown, &file);
+        screen.show_saved(shown, removed, &file);
     }
     Ok(())
 }
@@ -116,8 +117,9 @@ impl Screen {
     }
 
     /// Shows `now` in an open list, whose own copy would otherwise be saved over it by the next move or delete.
-    /// The selection stays on its server or LAN game, and only servers new to the list are pinged.
-    fn show_saved(&mut self, now: Vec<ServerEntry>, file: &Path) {
+    /// The selection stays on its row (two rows can be the same server) or LAN game, and only servers new to the
+    /// list are pinged. `removed` is the row that went.
+    fn show_saved(&mut self, now: Vec<ServerEntry>, removed: Option<usize>, file: &Path) {
         let Self::List {
             servers,
             selected,
@@ -129,15 +131,31 @@ impl Screen {
         else {
             return;
         };
-        *selected = selected.and_then(|row| match servers.get(row) {
-            Some(server) => position(&now, &server.name, &server.ip),
-            None => Some(row - servers.len() + now.len()),
+        *selected = selected.and_then(|row| {
+            let Some(server) = servers.get(row) else {
+                return Some(row - servers.len() + now.len());
+            };
+            let row = match removed {
+                Some(gone) if gone == row => return None,
+                Some(gone) if gone < row => row - 1,
+                _ => row,
+            };
+            // Another program may have changed the file since this list read it.
+            now.get(row)
+                .filter(|entry| entry.name == server.name && entry.ip == server.ip)
+                .map(|_| row)
+                .or_else(|| position(&now, &server.name, &server.ip))
         });
-        let new: Vec<ServerEntry> = now
+        let mut new: Vec<ServerEntry> = now
             .iter()
             .filter(|entry| servers.iter().all(|old| old.ip != entry.ip))
             .cloned()
             .collect();
+        // A server removed and added again: its old icon goes, and a ping still under way answers for it.
+        new.retain(|entry| {
+            icons.lock().unwrap().remove(&entry.ip);
+            !matches!(pings.lock().unwrap().get(&entry.ip), Some(Ping::Pinging))
+        });
         *servers = now;
         *save_error = false;
         ping_all(&new, pings, icons, file);
@@ -203,6 +221,41 @@ mod tests {
             rows(&read(&saves).unwrap()),
             [("Pack", "127.0.0.1:3"), ("B", "127.0.0.1:2")]
         );
+    }
+
+    #[test]
+    fn a_selection_among_equal_rows_stays_on_its_own_row() {
+        let twin = ("Twin", "127.0.0.1:1");
+        // The row selected of three equal ones, then where it is once the first is removed. Row 3 is a LAN game.
+        for (before, after) in [(0, None), (1, Some(0)), (2, Some(1)), (3, Some(2))] {
+            let (_dir, saves) = folder(&[twin; 3], &[]);
+            let mut open = list(&saves, Some(before));
+            remove(&saves, Some(&mut open), twin.0, twin.1).unwrap();
+            assert!(matches!(open, Screen::List { selected, .. } if selected == after));
+        }
+        for (before, after) in [(0, 0), (1, 1), (2, 2), (3, 4)] {
+            let (_dir, saves) = folder(&[twin; 3], &[]);
+            let mut open = list(&saves, Some(before));
+            add(&saves, Some(&mut open), "B", "127.0.0.1:2").unwrap();
+            assert!(matches!(open, Screen::List { selected, .. } if selected == Some(after)));
+        }
+    }
+
+    #[test]
+    fn a_server_added_again_starts_without_its_old_icon() {
+        let (_dir, saves) = folder(&[("A", "127.0.0.1:1")], &[]);
+        let mut open = list(&saves, None);
+        let Screen::List { icons, .. } = &open else {
+            unreachable!()
+        };
+        let icons = icons.clone();
+        icons
+            .lock()
+            .unwrap()
+            .insert("127.0.0.1:1".into(), Default::default());
+        remove(&saves, Some(&mut open), "A", "127.0.0.1:1").unwrap();
+        add(&saves, Some(&mut open), "A", "127.0.0.1:1").unwrap();
+        assert!(icons.lock().unwrap().is_empty());
     }
 
     #[test]
