@@ -67,8 +67,8 @@ pub fn shadow_params(entity: &str) -> (f32, f32) {
     (radius, strength)
 }
 
-#[cfg(test)]
-fn mob_shadow_radius(m: &Mob) -> f32 {
+/// `m`'s shadow radius, from its type's (`scaled_shadow_radius`).
+pub fn mob_shadow_radius(m: &Mob) -> f32 {
     scaled_shadow_radius(m, mob_shadow_params(m).0)
 }
 
