@@ -105,8 +105,7 @@ fn a_downward_reaction_changes_the_block_below_before_the_fluid_replaces_it() {
         prepare(&mut w);
         // Its tick alone: placed with updates, water would first turn the lava below to obsidian.
         w.put(AT, w.id("water", &[]));
-        w.b()
-            .scheduled_fluid_tick(&mut w.level, &mut w.ticks, AT);
+        w.b().scheduled_fluid_tick(&mut w.level, &mut w.ticks, AT);
         w
     };
     for (below, result) in [("lava", "tuff[]"), ("sand", "clay[]")] {
