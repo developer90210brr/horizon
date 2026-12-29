@@ -82,7 +82,7 @@ fn position(shown: &[ServerEntry], name: &str, address: &str) -> Option<usize> {
 
 fn change(
     saves: &Path,
-    mut open: Option<&mut Screen>,
+    open: Option<&mut Screen>,
     apply: impl FnOnce(&mut ServerList<'_>) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
     if open.as_deref().is_some_and(Screen::holds_a_row) {
@@ -97,7 +97,7 @@ fn change(
         list.save()?;
         shown
     };
-    if let Some(screen) = open.as_deref_mut() {
+    if let Some(screen) = open {
         screen.show_saved(shown, &file);
     }
     Ok(())
