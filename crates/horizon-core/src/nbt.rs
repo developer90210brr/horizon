@@ -2,7 +2,9 @@
 use std::collections::BTreeMap;
 mod saved;
 use saved::ReadOrder;
-pub use saved::{SavedOrder, SavedStep, SavedTag, read_saved_tag};
+pub use saved::{
+    SavedOrder, SavedOrderChange, SavedStep, SavedTag, read_named_with_field_order, read_saved_tag,
+};
 
 /// Java strings can contain unpaired surrogates, which Rust UTF-8 strings cannot.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -673,7 +675,7 @@ impl<'a> Reader<'a, '_> {
         // vector grow with the elements actually read.
         let mut values = Vec::with_capacity(len.min(LIST_PREALLOCATION));
         for index in 0..len {
-            let mut child = O::default();
+            let mut child = order.child_order(None);
             let mut value = self.recorded_payload(element_id, depth + 1, &mut child)?;
             if let Tag::Compound(map) = &mut value
                 && map.len() == 1
@@ -705,7 +707,7 @@ impl<'a> Reader<'a, '_> {
             if self.strict && map.contains_key(&name) {
                 return Err(self.error("duplicate key"));
             }
-            let mut child = O::default();
+            let mut child = order.child_order(Some(&name));
             let value = if id == 9 && depth <= 1 && self.streams(&name) {
                 self.stream_list(depth + 1)?
             } else if parent && !self.strict && self.bounds(&name) {
@@ -1643,6 +1645,13 @@ pub struct Key<'a> {
     decoded: Option<JavaString>,
 }
 impl Key<'_> {
+    /// Borrow an ASCII key directly. Noncanonical encodings need the decoded key.
+    pub fn as_ascii(&self) -> Option<&str> {
+        if self.decoded.is_some() {
+            return None;
+        }
+        std::str::from_utf8(self.bytes).ok()
+    }
     pub fn is(&self, name: &str) -> bool {
         match &self.decoded {
             None => self.bytes == name.as_bytes(),
